@@ -138,6 +138,27 @@ The image's default command explicitly selects `targets.yaml`. When using a moun
 
 ---
 
+## Development
+
+Local development requires Python 3.11 or newer, Git, and [uv](https://docs.astral.sh/uv/). Install the runtime and development dependencies from the committed lockfile:
+
+```bash
+uv sync --locked --all-groups
+```
+
+Run the test suite and Ruff lint checks before opening a pull request:
+
+```bash
+uv run ruff check .
+uv run pytest -v
+```
+
+The test suite does not require live monitoring targets, external websites, or secrets. GitHub Actions runs the same Ruff check and pytest suite on Python 3.11, 3.12, and 3.13, installing pinned dependencies from `requirements.txt`. Formatting is not checked in the current CI workflow; only `ruff check .` and pytest are required.
+
+See the [Contributing Guide](CONTRIBUTING.md) for the branch and pull request workflow, and the [Development Guide](docs/development.md) for running individual tests and updating dependencies.
+
+---
+
 ## Contributing
 
 Contributions, bug reports, and thoughtful feature proposals are welcome. Start with:
