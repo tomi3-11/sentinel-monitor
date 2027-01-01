@@ -199,3 +199,212 @@ def test_print_table_omits_empty_diagnostics_section(capsys):
     output = capsys.readouterr().out
 
     assert "Diagnostics" not in output
+
+
+class _StubTerminal:
+    """Minimal deterministic terminal stub for isolated print_table tests."""
+
+    def __init__(self, width: int):
+        self.width = width
+
+    def length(self, text: str) -> int:
+        return len(text)
+
+    def __getattr__(self, _name: str):
+        return lambda text: text
+
+
+def test_print_table_renders_up_down_and_http_error_statuses(monkeypatch, capsys):
+    """Healthy, unreachable, and HTTP error results show their respective status and code."""
+    monkeypatch.setattr(cli, "term", _StubTerminal(width=120))
+    results = [
+        SiteResult(
+            name="Healthy",
+            url="https://healthy.example.com",
+            is_up=True,
+            status_code=200,
+            response_time_ms=42.5,
+            ssl_days_left=60,
+            is_reachable=True,
+        ),
+        SiteResult(
+            name="Unreachable",
+            url="https://down.example.com",
+            is_up=False,
+            status_code=0,
+            response_time_ms=0.0,
+            ssl_days_left="Unavailable",
+            error_msg="connection refused",
+            is_reachable=False,
+        ),
+        SiteResult(
+            name="ServerErr",
+            url="https://err.example.com",
+            is_up=False,
+            status_code=503,
+            response_time_ms=123.456,
+            ssl_days_left=45,
+            is_reachable=True,
+        ),
+    ]
+
+    print_table(results)
+    output = capsys.readouterr().out
+    lines = [line for line in output.splitlines() if " | " in line]
+
+    assert len(lines) == 4  # header + 3 rows
+    assert "UP" in lines[1] and "200" in lines[1]
+    assert "DOWN" in lines[2] and "| -" in lines[2]
+    assert "HTTP ERROR" in lines[3] and "503" in lines[3]
+    assert "[Unreachable] Request failed" in output
+    assert "connection refused" in output
+
+
+@pytest.mark.parametrize(
+    ("response_time_ms", "expected"),
+    [
+        (89.2, "89.20ms"),
+        (0.0, "0.00ms"),
+        (12.345, "12.35ms"),
+        (100, "100.00ms"),
+    ],
+)
+def test_print_table_formats_response_time_to_two_decimals(
+    monkeypatch, capsys, response_time_ms, expected
+):
+    """Response times are always formatted with exactly two decimal places."""
+    monkeypatch.setattr(cli, "term", _StubTerminal(width=120))
+    result = SiteResult(
+        name="Timing",
+        url="https://timing.example.com",
+        is_up=True,
+        status_code=200,
+        response_time_ms=response_time_ms,
+        ssl_days_left=90,
+        is_reachable=True,
+    )
+
+    print_table([result])
+    output = capsys.readouterr().out
+
+    assert expected in output
+
+
+def test_print_table_shows_url_column_when_wide_and_truncates_long_url(monkeypatch, capsys):
+    """Terminals with width >= 100 render the URL column and truncate overflowing URLs."""
+    monkeypatch.setattr(cli, "term", _StubTerminal(width=100))
+    long_url = "https://example.com/" + "a" * 80
+    result = SiteResult(
+        name="WideSite",
+        url=long_url,
+        is_up=True,
+        status_code=200,
+        response_time_ms=15.0,
+        ssl_days_left=40,
+        is_reachable=True,
+    )
+
+    print_table([result])
+    output = capsys.readouterr().out
+    lines = [line for line in output.splitlines() if " | " in line]
+
+    assert "URL" in lines[0]
+    assert "…" in lines[1]
+    assert long_url not in lines[1]
+
+
+def test_print_table_hides_url_column_when_narrow_and_truncates_long_name(
+    monkeypatch, capsys
+):
+    """Terminals with width < 100 omit the URL column and truncate overflowing site names."""
+    monkeypatch.setattr(cli, "term", _StubTerminal(width=99))
+    long_name = "VeryLongServiceNameExceedingColumnWidth"
+    result = SiteResult(
+        name=long_name,
+        url="https://narrow.example.com",
+        is_up=True,
+        status_code=200,
+        response_time_ms=15.0,
+        ssl_days_left=40,
+        is_reachable=True,
+    )
+
+    print_table([result])
+    output = capsys.readouterr().out
+    lines = [line for line in output.splitlines() if " | " in line]
+
+    assert "URL" not in lines[0]
+    assert "https://narrow.example.com" not in output
+    assert "…" in lines[1]
+    assert long_name not in lines[1]
+
+
+def test_print_table_defaults_to_wide_layout_when_terminal_width_is_zero(
+    monkeypatch, capsys
+):
+    """A zero terminal width falls back to 120 columns and includes the URL column."""
+    monkeypatch.setattr(cli, "term", _StubTerminal(width=0))
+    result = SiteResult(
+        name="Fallback",
+        url="https://example.com",
+        is_up=True,
+        status_code=200,
+        response_time_ms=10.0,
+        ssl_days_left=50,
+        is_reachable=True,
+    )
+
+    print_table([result])
+    output = capsys.readouterr().out
+
+    assert "URL" in output
+    assert "https://example.com" in output
+
+
+@pytest.mark.parametrize(
+    ("ssl_days_left", "ssl_validation_error", "ssl_metadata_error", "expected_cell"),
+    [
+        (45, None, None, "45 days"),
+        (15, None, None, "15 days (WARN)"),
+        (3, None, None, "3 days (CRITICAL)"),
+        (12, "hostname mismatch", None, "12 days (INVALID)"),
+        ("N/A", None, "Not HTTPS", "N/A"),
+        ("Unavailable", None, "handshake timed out", "Unavailable"),
+    ],
+)
+def test_print_table_renders_ssl_expiry_states_and_diagnostics(
+    monkeypatch,
+    capsys,
+    ssl_days_left,
+    ssl_validation_error,
+    ssl_metadata_error,
+    expected_cell,
+):
+    """SSL expiry thresholds, invalid markers, and metadata errors render accurately."""
+    monkeypatch.setattr(cli, "term", _StubTerminal(width=120))
+    result = SiteResult(
+        name="TlsSite",
+        url="https://tls.example.com",
+        is_up=True,
+        status_code=200,
+        response_time_ms=25.0,
+        ssl_days_left=ssl_days_left,
+        ssl_validation_error=ssl_validation_error,
+        ssl_metadata_error=ssl_metadata_error,
+        is_reachable=True,
+    )
+
+    print_table([result])
+    output = capsys.readouterr().out
+
+    assert expected_cell in output
+    if ssl_validation_error:
+        assert "[TlsSite] TLS validation failed" in output
+        assert ssl_validation_error in output
+    elif ssl_metadata_error == "Not HTTPS":
+        assert "Diagnostics" not in output
+    elif ssl_metadata_error:
+        assert "[TlsSite] SSL metadata unavailable" in output
+        assert ssl_metadata_error in output
+    else:
+        assert "Diagnostics" not in output
